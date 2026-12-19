@@ -1,0 +1,221 @@
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./Backend/init.sql:/docker-entrypoint-initdb.d/init.sql
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - app-network
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    container_name: elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    networks:
+      - app-network
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.13.4
+    container_name: logstash
+    restart: unless-stopped
+    environment:
+      - LS_JAVA_OPTS=-Xms256m -Xmx256m
+    ports:
+      - "5000:5000"
+    command: >
+      logstash -e '
+        input {
+          tcp {
+            port => 5000
+            codec => json_lines
+          }
+        }
+        output {
+          elasticsearch {
+            hosts => ["http://elasticsearch:9200"]
+            index => "ai-video-logs-%{+YYYY.MM.dd}"
+          }
+        }
+      '
+    depends_on:
+      - elasticsearch
+    networks:
+      - app-network
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.13.4
+    container_name: kibana
+    restart: unless-stopped
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    depends_on:
+      - elasticsearch
+    networks:
+      - app-network
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_SERVER_IP: ${SERVER_IP:-153.79.248.181}
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+        NEXT_PUBLIC_AUTH_ENC_KEY: ${AUTH_ENC_KEY:-32CharSecretKeyForAesCbc256Bits!}
+    container_name: frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      API_GATEWAY_URL: http://api-gateway:8080
+      NEXT_PUBLIC_SERVER_IP: ${SERVER_IP:-153.79.248.181}
+      NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      NEXT_PUBLIC_AUTH_ENC_KEY: ${AUTH_ENC_KEY:-32CharSecretKeyForAesCbc256Bits!}
+    depends_on:
+      - api-gateway
+    networks:
+      - app-network
+
+  api-gateway:
+    build:
+      context: ./Backend
+      dockerfile: api-gateway/Dockerfile
+    container_name: api-gateway
+    restart: unless-stopped
+    env_file:
+      - /home/ubuntu/ai-video.env
+    ports:
+      - "8080:8080"
+    environment:
+      USER_SERVICE_URL: http://user-service:8081
+      VIDEO_GEN_SERVICE_URL: http://video-generation-service:8082
+      VIDEO_SAVING_SERVICE_URL: http://video-saving-service:8083
+      ELASTICSEARCH_URL: http://elasticsearch:9200
+      KIBANA_URL: http://kibana:5601
+      LOGSTASH_HOST: logstash:5000
+    depends_on:
+      - user-service
+      - video-generation-service
+      - video-saving-service
+    networks:
+      - app-network
+
+  user-service:
+    build:
+      context: ./Backend
+      dockerfile: user-service/Dockerfile
+    container_name: user-service
+    restart: unless-stopped
+    env_file:
+      - /home/ubuntu/ai-video.env
+    expose:
+      - "8081"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require
+      SPRING_DATASOURCE_USERNAME: postgres.fatrmiiczlpargflakij
+      SPRING_DATASOURCE_PASSWORD: ${SUPABASE_DB_PASSWORD}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: 3
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: 1
+      SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT: 30000
+      LOGSTASH_HOST: logstash:5000
+      AUTH_ENC_KEY: ${AUTH_ENC_KEY:-32CharSecretKeyForAesCbc256Bits!}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - app-network
+
+  video-generation-service:
+    build:
+      context: ./Backend
+      dockerfile: video-generation-service/Dockerfile
+    container_name: video-generation-service
+    restart: unless-stopped
+    env_file:
+      - /home/ubuntu/ai-video.env
+    expose:
+      - "8082"
+    volumes:
+      - /home/ubuntu/ai-video.env:/app/config/ai-video.env:rw
+      - saved_videos_data:/app/saved-videos
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require
+      SPRING_DATASOURCE_USERNAME: postgres.fatrmiiczlpargflakij
+      SPRING_DATASOURCE_PASSWORD: ${SUPABASE_DB_PASSWORD}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: 3
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: 1
+      SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT: 30000
+      MAGIC_HOUR_API_KEYS: ${MAGIC_HOUR_API_KEYS}
+      MAGIC_HOUR_ENV_FILE: /app/config/ai-video.env
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-5-5}
+      SERVICES_USER_SERVICE_URL: http://user-service:8081
+      SERVICES_VIDEO_SAVING_SERVICE_URL: http://video-saving-service:8083
+      LOGSTASH_HOST: logstash:5000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      video-saving-service:
+        condition: service_started
+    networks:
+      - app-network
+
+  video-saving-service:
+    build:
+      context: ./Backend
+      dockerfile: video-saving-service/Dockerfile
+    container_name: video-saving-service
+    restart: unless-stopped
+    env_file:
+      - /home/ubuntu/ai-video.env
+    expose:
+      - "8083"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require
+      SPRING_DATASOURCE_USERNAME: postgres.fatrmiiczlpargflakij
+      SPRING_DATASOURCE_PASSWORD: ${SUPABASE_DB_PASSWORD}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: 3
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: 1
+      SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT: 30000
+      STORAGE_LOCAL_DIR: /app/saved-videos
+      LOGSTASH_HOST: logstash:5000
+    volumes:
+      - saved_videos_data:/app/saved-videos
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - app-network
+
+volumes:
+  postgres_data:
+  saved_videos_data:
+  es_data:
+
+networks:
+  app-network:
+    driver: bridge
