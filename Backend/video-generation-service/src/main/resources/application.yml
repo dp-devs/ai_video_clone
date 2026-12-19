@@ -1,0 +1,40 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: video-generation-service
+  datasource:
+    url: ${SPRING_DATASOURCE_URL}
+    username: ${SPRING_DATASOURCE_USERNAME}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: update
+
+logging:
+  logstash:
+    host: ${LOGSTASH_HOST:logstash:5000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+magichour:
+  base-url: https://api.magichour.ai
+  api-keys: ${MAGIC_HOUR_API_KEYS:}
+  env-file: ${MAGIC_HOUR_ENV_FILE:/app/config/ai-video.env}
+
+anthropic:
+  api-key: ${ANTHROPIC_API_KEY}
+  model: ${ANTHROPIC_MODEL:claude-haiku-5-5}
+  url: https://api.anthropic.com/v1/messages
+
+services:
+  user-service-url: ${SERVICES_USER_SERVICE_URL:http://user-service:8081}
+  video-saving-service-url: ${SERVICES_VIDEO_SAVING_SERVICE_URL:http://video-saving-service:8083}

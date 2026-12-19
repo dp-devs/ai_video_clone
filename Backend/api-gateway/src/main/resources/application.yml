@@ -1,0 +1,46 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      httpclient:
+        response-timeout: 900s
+      routes:
+        - id: user-service
+          uri: ${USER_SERVICE_URL:http://user-service:8081}
+          predicates:
+            - Path=/api/auth/**, /api/users/**, /api/credits/**, /api/admin/users/**
+        - id: video-generation-service
+          uri: ${VIDEO_GEN_SERVICE_URL:http://video-generation-service:8082}
+          predicates:
+            - Path=/api/videos/generate/**, /api/videos/director/**, /api/admin/magichour/**
+        - id: video-saving-service
+          uri: ${VIDEO_SAVING_SERVICE_URL:http://video-saving-service:8083}
+          predicates:
+            - Path=/api/videos/saved/**
+
+services:
+  user-service-url: ${USER_SERVICE_URL:http://user-service:8081}
+  video-gen-service-url: ${VIDEO_GEN_SERVICE_URL:http://video-generation-service:8082}
+  video-saving-service-url: ${VIDEO_SAVING_SERVICE_URL:http://video-saving-service:8083}
+  elasticsearch-url: ${ELASTICSEARCH_URL:http://elasticsearch:9200}
+  kibana-url: ${KIBANA_URL:http://kibana:5601}
+
+logging:
+  logstash:
+    host: ${LOGSTASH_HOST:logstash:5000}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+jwt:
+  secret: ${JWT_SECRET:YourSuperSecretKeyForJwtSigningMustBeAtLeast32BytesLong12345!}
